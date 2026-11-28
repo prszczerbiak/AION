@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import random
+
 from objects import Individual, NeuronBlock
 
 
@@ -13,8 +14,8 @@ def _cauchy_noise(scale: float) -> float:
 
 
 def _mutate_block(block: NeuronBlock, gene_mutation_rate: float, sigma: float) -> NeuronBlock:
-    """Mutates a hidden neuron block using one of three structural modes:
-    - 70% Synaptic Gaussian creep: fine-tunes individual weights with N(0, sigma).
+    """Mutates a neuron block using one of three structural modes:
+    - 70% Synaptic Gaussian creep: fine-tunes individual weights and bias with N(0, sigma).
     - 20% Neuron sensitivity scaling: scales the entire neuron's receptive field & bias together,
       preserving its feature direction while adjusting activation strength.
     - 10% Heavy-tailed Cauchy impulse: applies Cauchy jumps to escape local minima.
@@ -30,10 +31,6 @@ def _mutate_block(block: NeuronBlock, gene_mutation_rate: float, sigma: float) -
         ]
         if random.random() < gene_mutation_rate:
             mutated.bias += random.gauss(0.0, sigma)
-        mutated.output_weights = [
-            w + random.gauss(0.0, sigma) if random.random() < gene_mutation_rate else w
-            for w in mutated.output_weights
-        ]
     elif mode < 0.90:
         # 2. Structural neuron scaling (amplifies or dampens the neuron without changing its direction)
         scale = max(0.5, min(1.5, random.gauss(1.0, sigma)))
@@ -47,10 +44,6 @@ def _mutate_block(block: NeuronBlock, gene_mutation_rate: float, sigma: float) -
         ]
         if random.random() < gene_mutation_rate:
             mutated.bias += _cauchy_noise(sigma)
-        mutated.output_weights = [
-            w + _cauchy_noise(sigma) if random.random() < gene_mutation_rate else w
-            for w in mutated.output_weights
-        ]
 
     return mutated
 
@@ -61,22 +54,18 @@ def mutate_nn(
     gene_mutation_rate: float = 0.15,
     sigma: float = 0.15,
 ) -> Individual:
-    """Structural multi-regime mutation tailored for block-encoded neural networks."""
-    if not individual.blocks:
-        raise ValueError("Individual blocks are not defined")
+    """Structural multi-regime mutation tailored for layer-block-encoded neural networks."""
+    if not individual.layers:
+        raise ValueError("Individual layers are not defined")
 
     mutated = individual.copy()
     changed = False
 
-    for i, block in enumerate(mutated.blocks):
-        if random.random() < mutation_rate:
-            mutated.blocks[i] = _mutate_block(block, gene_mutation_rate=gene_mutation_rate, sigma=sigma)
-            changed = True
-
-    for i in range(len(mutated.output_biases)):
-        if random.random() < mutation_rate * gene_mutation_rate:
-            mutated.output_biases[i] += random.gauss(0.0, sigma)
-            changed = True
+    for layer in mutated.layers:
+        for i, block in enumerate(layer):
+            if random.random() < mutation_rate:
+                layer[i] = _mutate_block(block, gene_mutation_rate=gene_mutation_rate, sigma=sigma)
+                changed = True
 
     if changed:
         mutated.fitness = None

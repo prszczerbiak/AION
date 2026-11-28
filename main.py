@@ -1,25 +1,30 @@
 import time
 from functools import partial
+
 from fitness import evaluate_accuracy
-from loader.loader import DataLoader
-from ga.ga import GeneticAlgorithm
 from ga.config import (
     calculate_nn_fitness,
-    initialization_nn,
     crossover_nn,
-    selection_nn,
-    mutate_nn,
     elitism_function,
+    initialization_nn,
+    mutate_nn,
+    selection_nn,
 )
+from ga.ga import GeneticAlgorithm
+from loader.loader import DataLoader
+
+# Dowolna liczba warstw ukrytych, np.: (16,), (32, 16), (64, 32, 16) lub () (bez warstw ukrytych)
+HIDDEN_LAYERS = (16,)
 
 
 def main():
-    loader = DataLoader(n_hidden=16)
+    loader = DataLoader(hidden_layers=HIDDEN_LAYERS)
     data = loader.load()
 
+    arch = " -> ".join(str(s) for s in data.layer_sizes)
     print(
-        f"Network: {data.n_inputs} -> {data.n_hidden} -> {data.n_outputs} | "
-        f"Genes per block: {data.genes_per_block} | Total genes: {data.total_genes}"
+        f"Network: {arch} | "
+        f"Genes per layer: {data.genes_per_layer} | Total genes: {data.total_genes}"
     )
 
     ga = GeneticAlgorithm(

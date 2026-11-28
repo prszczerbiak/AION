@@ -7,38 +7,35 @@ from typing import Callable, Sequence
 
 @dataclass
 class NeuronBlock:
-    """Single hidden neuron block H_i:
-    [n_inputs input_weights | 1 bias | n_outputs output_weights]
+    """Single neuron block storing its incoming weights and bias:
+    [prev_layer_size input_weights | 1 bias]
     """
 
     input_weights: list[float]
     bias: float
-    output_weights: list[float]
 
     @property
     def genes(self) -> list[float]:
-        """Returns flattened block genes: [*input_weights, bias, *output_weights]."""
-        return [*self.input_weights, self.bias, *self.output_weights]
+        """Returns flattened neuron genes: [*input_weights, bias]."""
+        return [*self.input_weights, self.bias]
 
     def __len__(self) -> int:
-        return len(self.input_weights) + 1 + len(self.output_weights)
+        return len(self.input_weights) + 1
 
     def copy(self) -> NeuronBlock:
         return NeuronBlock(
             input_weights=self.input_weights.copy(),
             bias=self.bias,
-            output_weights=self.output_weights.copy(),
         )
 
     @classmethod
-    def from_genes(cls, genes: Sequence[float], n_inputs: int, n_outputs: int) -> NeuronBlock:
-        expected = n_inputs + 1 + n_outputs
+    def from_genes(cls, genes: Sequence[float], n_inputs: int) -> NeuronBlock:
+        expected = n_inputs + 1
         if len(genes) != expected:
             raise ValueError(f"NeuronBlock requires {expected} genes, got {len(genes)}")
-        input_weights = list(genes[:n_inputs])
+        input_weights = [float(w) for w in genes[:n_inputs]]
         bias = float(genes[n_inputs])
-        output_weights = list(genes[n_inputs + 1 : expected])
-        return cls(input_weights=input_weights, bias=bias, output_weights=output_weights)
+        return cls(input_weights=input_weights, bias=bias)
 
 
 class Population:
@@ -87,91 +84,99 @@ class Population:
 
 @total_ordering
 class Individual:
-    """Individual chromosome grouped by hidden neuron blocks:
-    - `blocks`: n_hidden hidden neuron blocks, each [n_inputs input_weights | bias | n_outputs output_weights]
-    - `output_biases`: n_outputs output layer biases
+    """Individual chromosome grouped by layers of neuron blocks:
+    - `layers`: list of trainable layers (all hidden layers followed by the output layer),
+      where each layer is a list of NeuronBlocks [prev_layer_size input_weights | bias].
     """
 
-    blocks: list[NeuronBlock]
-    output_biases: list[float]
+    layers: list[list[NeuronBlock]]
     fitness: float | None
 
     def __init__(
         self,
-        blocks: list[NeuronBlock] | None = None,
-        output_biases: list[float] | None = None,
-        genes: list[float] | None = None,
-        n_inputs: int | None = None,
-        n_hidden: int | None = None,
-        n_outputs: int | None = None,
+        layers: list[list[NeuronBlock]] | None = None,
+        genes: Sequence[float] | None = None,
+        layer_sizes: Sequence[int] | None = None,
         fitness: float | None = None,
     ):
         self.fitness = fitness
 
-        if blocks is not None and output_biases is not None:
-            self.blocks = blocks
-            self.output_biases = output_biases
-        elif genes is not None and n_inputs is not None and n_hidden is not None and n_outputs is not None:
+        if layers is not None:
+            self.layers = layers
+        elif genes is not None and layer_sizes is not None:
             parsed = self.from_genes(
                 genes,
-                n_inputs=n_inputs,
-                n_hidden=n_hidden,
-                n_outputs=n_outputs,
+                layer_sizes=layer_sizes,
                 fitness=fitness,
             )
-            self.blocks = parsed.blocks
-            self.output_biases = parsed.output_biases
+            self.layers = parsed.layers
         else:
-            self.blocks = blocks if blocks is not None else []
-            self.output_biases = output_biases if output_biases is not None else []
+            self.layers = []
+
+    @property
+    def layer_sizes(self) -> list[int]:
+        """Infers full network architecture [n_inputs, *hidden_layers, n_outputs] from layers."""
+        if not self.layers or not self.layers[0]:
+            return []
+        return [len(self.layers[0][0].input_weights), *(len(layer) for layer in self.layers)]
+
+    @property
+    def hidden_layers(self) -> list[list[NeuronBlock]]:
+        """All hidden layers (empty list if the network has no hidden layers)."""
+        return self.layers[:-1]
+
+    @property
+    def output_layer(self) -> list[NeuronBlock]:
+        """The final (output) layer of neurons."""
+        return self.layers[-1] if self.layers else []
 
     @property
     def genes(self) -> list[float] | None:
-        """Returns the full flat chromosome: [Block H1, Block H2, ..., Block H_{n_hidden}, output_biases]."""
-        if not self.blocks and not self.output_biases:
+        """Returns the full flat chromosome concatenated layer by layer, neuron by neuron."""
+        if not self.layers:
             return None
         flat: list[float] = []
-        for block in self.blocks:
-            flat.extend(block.genes)
-        flat.extend(self.output_biases)
+        for layer in self.layers:
+            for block in layer:
+                flat.extend(block.genes)
         return flat
 
     @classmethod
     def from_genes(
         cls,
         genes: Sequence[float],
-        n_inputs: int,
-        n_hidden: int,
-        n_outputs: int,
+        layer_sizes: Sequence[int],
         fitness: float | None = None,
     ) -> Individual:
-        """Builds an Individual (blocks H1..H_{n_hidden} + output_biases) from a flat gene vector."""
-        genes_per_block = n_inputs + 1 + n_outputs
-        total_genes = n_hidden * genes_per_block + n_outputs
+        """Builds an Individual from a flat gene vector and layer_sizes [n_inputs, *hidden_layers, n_outputs]."""
+        sizes = list(layer_sizes)
+        if len(sizes) < 2:
+            raise ValueError("layer_sizes must contain at least input and output sizes")
+        if any(size <= 0 for size in sizes):
+            raise ValueError("All layer sizes must be positive integers")
+
+        total_genes = sum(curr * (prev + 1) for prev, curr in zip(sizes[:-1], sizes[1:]))
         if len(genes) != total_genes:
             raise ValueError(
-                f"Invalid number of genes: expected {total_genes} "
-                f"({n_hidden} * {genes_per_block} + {n_outputs}), got {len(genes)}"
+                f"Invalid number of genes: expected {total_genes} for architecture {sizes}, got {len(genes)}"
             )
 
-        blocks: list[NeuronBlock] = []
-        for i in range(n_hidden):
-            start = i * genes_per_block
-            end = start + genes_per_block
-            blocks.append(NeuronBlock.from_genes(genes[start:end], n_inputs=n_inputs, n_outputs=n_outputs))
+        layers: list[list[NeuronBlock]] = []
+        offset = 0
+        for prev_size, curr_size in zip(sizes[:-1], sizes[1:]):
+            block_size = prev_size + 1
+            layer: list[NeuronBlock] = []
+            for _ in range(curr_size):
+                layer.append(NeuronBlock.from_genes(genes[offset : offset + block_size], n_inputs=prev_size))
+                offset += block_size
+            layers.append(layer)
 
-        output_biases = list(genes[n_hidden * genes_per_block :])
-        return cls(blocks=blocks, output_biases=output_biases, fitness=fitness)
+        return cls(layers=layers, fitness=fitness)
 
     def __repr__(self) -> str:
-        n_blocks = len(self.blocks)
-        block_size = len(self.blocks[0]) if self.blocks else 0
-        n_out_bias = len(self.output_biases)
-        total = n_blocks * block_size + n_out_bias
-        return (
-            f"Individual(blocks={n_blocks}x{block_size}, "
-            f"output_biases={n_out_bias}, total_genes={total}, fitness={self.fitness})"
-        )
+        arch = "->".join(str(s) for s in self.layer_sizes) if self.layer_sizes else "empty"
+        total = sum(len(block) for layer in self.layers for block in layer)
+        return f"Individual(architecture={arch}, total_genes={total}, fitness={self.fitness})"
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Individual):
@@ -187,12 +192,11 @@ class Individual:
 
     def copy(self) -> Individual:
         return Individual(
-            blocks=[b.copy() for b in self.blocks],
-            output_biases=self.output_biases.copy(),
+            layers=[[block.copy() for block in layer] for layer in self.layers],
             fitness=self.fitness,
         )
 
     def calculate_fitness(self, func: Callable[[Individual], float]):
-        if not self.blocks and not self.output_biases:
+        if not self.layers:
             raise ValueError("Genes are not defined")
         self.fitness = func(self)

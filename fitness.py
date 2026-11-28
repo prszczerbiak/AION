@@ -8,32 +8,35 @@ from objects import Individual
 
 def unpack_individual_weights(
     individual: Individual,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Unpacks an Individual's neuron blocks and output biases into network matrices:
-    - W1: shape (n_inputs, n_hidden)
-    - b1: shape (n_hidden,)
-    - W2: shape (n_hidden, n_outputs)
-    - b2: shape (n_outputs,)
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Unpacks an Individual's layers into a list of (W_l, b_l) matrices:
+    - W_l: shape (prev_layer_size, curr_layer_size)
+    - b_l: shape (curr_layer_size,)
     """
-    if not individual.blocks:
-        raise ValueError("Individual has no neuron blocks to unpack")
+    if not individual.layers:
+        raise ValueError("Individual has no layers to unpack")
 
-    W1 = np.array([block.input_weights for block in individual.blocks], dtype=np.float64).T
-    b1 = np.array([block.bias for block in individual.blocks], dtype=np.float64)
-    W2 = np.array([block.output_weights for block in individual.blocks], dtype=np.float64)
-    b2 = np.array(individual.output_biases, dtype=np.float64)
-    return W1, b1, W2, b2
+    weights: list[tuple[np.ndarray, np.ndarray]] = []
+    for layer in individual.layers:
+        if not layer:
+            raise ValueError("Individual contains an empty layer")
+        W = np.array([neuron.input_weights for neuron in layer], dtype=np.float64).T
+        b = np.array([neuron.bias for neuron in layer], dtype=np.float64)
+        weights.append((W, b))
+    return weights
 
 
 def forward_pass(individual: Individual, X: np.ndarray) -> np.ndarray:
-    """Computes forward propagation (ReLU hidden layer -> Softmax output layer)."""
-    W1, b1, W2, b2 = unpack_individual_weights(individual)
+    """Computes forward propagation (ReLU on all hidden layers -> Softmax on output layer)."""
+    layers = unpack_individual_weights(individual)
 
-    # Hidden layer with ReLU activation
-    hidden = np.maximum(0.0, X @ W1 + b1)
+    activations = X
+    for W, b in layers[:-1]:
+        activations = np.maximum(0.0, activations @ W + b)
 
     # Output layer logits + numerically stable Softmax
-    logits = hidden @ W2 + b2
+    W_out, b_out = layers[-1]
+    logits = activations @ W_out + b_out
     shifted = logits - np.max(logits, axis=1, keepdims=True)
     exp_scores = np.exp(shifted)
     probs = exp_scores / np.sum(exp_scores, axis=1, keepdims=True)

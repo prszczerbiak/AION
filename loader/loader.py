@@ -1,25 +1,39 @@
 from __future__ import annotations
 
+from typing import Sequence
+
 import numpy as np
 from sklearn.datasets import load_digits
 from sklearn.model_selection import train_test_split
 
-from loader.objects import DataSet
+from loader.objects import DataSet, normalize_hidden_layers
 
 
 class DataLoader:
-    """Loads the digits dataset and configures network architecture (n_inputs -> n_hidden -> n_outputs)."""
+    """Loads the digits dataset and configures network architecture
+    (n_inputs -> *hidden_layers -> n_outputs).
+    """
 
     def __init__(
         self,
-        n_hidden: int = 16,
+        hidden_layers: Sequence[int] | int | None = None,
         n_inputs: int | None = None,
         n_outputs: int | None = None,
         test_size: float = 0.2,
         random_state: int = 42,
         scale: float = 16.0,
+        *,
+        n_hidden: int | None = None,
     ):
-        self.n_hidden = n_hidden
+        if hidden_layers is not None and n_hidden is not None:
+            raise ValueError("Specify either hidden_layers or n_hidden, not both")
+        if n_hidden is not None:
+            self.hidden_layers = normalize_hidden_layers(n_hidden)
+        elif hidden_layers is None:
+            self.hidden_layers = (16,)
+        else:
+            self.hidden_layers = normalize_hidden_layers(hidden_layers)
+
         self.n_inputs = n_inputs
         self.n_outputs = n_outputs
         self.test_size = test_size
@@ -47,6 +61,6 @@ class DataLoader:
             y_train=y_train,
             y_test=y_test,
             n_inputs=n_inputs,
-            n_hidden=self.n_hidden,
+            hidden_layers=self.hidden_layers,
             n_outputs=n_outputs,
         )
