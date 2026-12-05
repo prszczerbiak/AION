@@ -72,6 +72,73 @@ Operator `mutate_nn` przechodzi po wszystkich warstwach osobnika i mutuje każdy
 
 ---
 
+### Mutacja gradientowa podsieci (`ga/gradient_mutation.py`)
+
+Konfiguracja ustawia `mutation_rate=0.2`, `max_connections=32`, `lr=0.01` i `max_search_nodes=10_000`;
+`main.py` przekazuje dane treningowe przez `partial(..., dataset=data)`.
+Operator działa następująco:
+
+Mutacja jest wykonywana z prawdopodobieństwem `mutation_rate` na potomka. Losowanie następuje
+przed wyszukiwaniem podsieci i obliczaniem gradientu; pominięcie zwraca niezmienioną
+kopię wraz z dotychczasowym fitness. Bez konfiguracji funkcja ma `mutation_rate=1.0`.
+
+1. Losuje jednostajnie jeden neuron spośród wszystkich neuronów ukrytych.
+2. `build_subnetwork_masks` (`ga/subnetwork.py`) szuka spójnego podgrafu
+   nieskierowanego z co najwyżej `max_connections` krawędziami. Podgraf zawiera
+   ziarno, wszystkie wyjścia i co najmniej jedną skierowaną ścieżkę wejście–wyjście.
+   Maksymalizowana jest suma `abs(w) / max(abs(W_l))`; warstwa o zerowych wagach
+   otrzymuje zerowe oceny. Wagi zerowe są dopuszczalnymi krawędziami i zajmują budżet.
+3. Iteracyjne Branch and Bound rozpatruje włączenie/wyłączenie krawędzi.
+   Górne ograniczenie dodaje do bieżącej oceny największe pozostałe oceny krawędzi
+   mieszczące się w budżecie, z pominięciem ograniczeń spójności. Odrzucane są też
+   gałęzie, których nie można już połączyć lub uzyskać w nich ścieżki wejście–wyjście.
+4. Forward pass używa `W_l * M_l`, oryginalnych biasów i ReLU. PyTorch oblicza
+   `CrossEntropyLoss` na logitach wszystkich klas, a następnie `loss.backward()`.
+   Używane są wyłącznie `X_train` i `y_train` z wyniku `DataLoader.load()`.
+5. Jeden krok `w -= lr * grad` zmienia tylko aktywne w masce wagi wejściowe
+   i wyjściowe ziarna. Wszystkie biasy i pozostałe wagi są zachowane dokładnie.
+   Zmiana wag unieważnia cache `fitness`; przy zerowym gradiencie fitness pozostaje aktualny.
+
+Maski mają układ `(liczba wejść, liczba wyjść)` zgodny z `fitness.py`.
+`seed_neuron=(layer_index, neuron_index)` w funkcji budującej maskę indeksuje
+`individual.layers` od zera; operator mutacji sam losuje ziarno.
+Nie ma wymogu skierowanej ścieżki do **każdego** wyjścia: zgodnie z ograniczeniami
+podgraf jest spójny nieskierowanie, zawiera wszystkie wyjścia i przynajmniej jedną
+ścieżkę skierowaną wejście–wyjście.
+
+Minimalny budżet to `liczba warstw ukrytych + liczba wyjść`.
+Mniejszy budżet lub brak warstw ukrytych powoduje `ValueError`.
+Budżet większy od liczby wag oznacza możliwość użycia wszystkich krawędzi.
+
+Wyszukiwanie domyślnie działa bez limitu (`max_search_nodes=None`) i potwierdza
+optimum z tolerancją numeryczną `1e-12`. Jego koszt może rosnąć wykładniczo.
+Opcjonalny limit `max_search_nodes` ogranicza liczbę odwiedzonych stanów;
+w razie przerwania operator używa poprawnej znalezionej maski i emituje
+`RuntimeWarning` o braku gwarancji optimum. Samodzielne `build_subnetwork_masks`
+zwraca pola `masks`, `score`, `optimal` i `explored_nodes`.
+
+Operator wymaga dodatkowo PyTorch (`pip install torch`); dotychczasowa mutacja
+nie wymaga tej biblioteki. Przykład podłączenia po `data = loader.load()`:
+
+```python
+from functools import partial
+from ga.gradient_mutation import mutate_nn_gradient
+
+gradient_mutation = partial(
+    mutate_nn_gradient,
+    dataset=data,
+    mutation_rate=0.05,
+    max_connections=32,
+    lr=0.01,
+    max_search_nodes=10_000,  # Pomiń, aby szukać do potwierdzenia optimum.
+)
+# W konstruktorze GeneticAlgorithm użyj: mutation_function=gradient_mutation
+```
+
+Testy: `python -m unittest discover -s tests -v`. Obejmują porównanie wyszukiwania
+z enumeracją wszystkich dopuszczalnych podgrafów małych sieci oraz numeryczną
+weryfikację gradientu i niezmienności pozostałych parametrów.
+
 ## 4. Struktura plików w projekcie
 
 ```text
@@ -83,7 +150,9 @@ AION/
 │   ├── initialization.py    # Budowanie losowych osobników o dowolnej liczbie warstw
 │   ├── selection.py         # Selekcja turniejowa (selection_nn) oraz elitaryzm (elitism_function)
 │   ├── crossover.py         # Wielowarstwowe krzyżowanie blokowe z propagacją permutacji (crossover_nn)
-│   └── mutation.py          # Strukturalna mutacja wielotrybowa (mutate_nn)
+│   ├── mutation.py          # Strukturalna mutacja wielotrybowa (mutate_nn)
+│   ├── gradient_mutation.py # Selektywna mutacja gradientowa (mutate_nn_gradient)
+│   └── subnetwork.py        # Maski spójnej podsieci: Branch and Bound
 ├── loader/
 │   ├── __init__.py
 │   ├── loader.py            # Klasa DataLoader (wczytywanie, normalizacja i konfiguracja hidden_layers)

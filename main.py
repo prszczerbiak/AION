@@ -7,7 +7,7 @@ from ga.config import (
     crossover_nn,
     elitism_function,
     initialization_nn,
-    mutate_nn,
+    mutate_nn_gradient,
     selection_nn,
 )
 from ga.ga import GeneticAlgorithm
@@ -32,7 +32,7 @@ def main():
         fitness_function=partial(calculate_nn_fitness, dataset=data),
         initialization_function=initialization_nn,
         crossover_function=crossover_nn,
-        mutation_function=mutate_nn,
+        mutation_function=partial(mutate_nn_gradient, dataset=data),
         selection_function=selection_nn,
         elitism_function=elitism_function,
         population_size=100,
