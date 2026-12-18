@@ -4,10 +4,10 @@ from functools import partial
 from fitness import evaluate_accuracy
 from ga.config import (
     calculate_nn_fitness,
-    crossover_nn,
+    crossover_nn_subnetwork,
     elitism_function,
-    initialization_nn,
-    mutate_nn_gradient,
+    initialization_nn_backprop,
+    mutate_nn_full_gradient,
     selection_nn,
 )
 from ga.ga import GeneticAlgorithm
@@ -30,18 +30,30 @@ def main():
     ga = GeneticAlgorithm(
         dataset=data,
         fitness_function=partial(calculate_nn_fitness, dataset=data),
-        initialization_function=initialization_nn,
-        crossover_function=crossover_nn,
-        mutation_function=partial(mutate_nn_gradient, dataset=data),
+        initialization_function=initialization_nn_backprop,
+        crossover_function=crossover_nn_subnetwork,
+        mutation_function=None,
         selection_function=selection_nn,
         elitism_function=elitism_function,
         population_size=100,
     )
+    ga.mutation_function = partial(mutate_nn_full_gradient, dataset=data, budget=ga.budget)
 
     start = time.time()
-    best = ga.run(50)
+    ga.initialize_population()
+    init_best = ga.population.best_individual
+    if init_best is not None:
+        init_avg = sum(ind.fitness for ind in ga.population if ind.fitness is not None) / len(ga.population)
+        print(
+            f"Gen 0 (backprop): best={init_best.fitness:.4f} | "
+            f"avg={init_avg:.4f} | "
+            f"test={evaluate_accuracy(init_best, data.X_test, data.y_test):.4f}"
+        )
+
+    best = ga.run(500)
 
     print(f"Time:           {time.time() - start:.1f} s")
+    print(f"Budget:         {ga.budget.summary()}")
     print(f"Best individual: {best}")
     if best is not None:
         print(f"Train accuracy: {evaluate_accuracy(best, data.X_train, data.y_train):.4f}")

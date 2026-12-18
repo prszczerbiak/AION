@@ -40,7 +40,9 @@ Osobnik (`Individual`) koduje sieć jako listę warstw trenowalnych `layers` (ko
 Pętla ewolucyjna (`GeneticAlgorithm` w `ga/ga.py`) działa w kolejnych pokoleniach według schematu:
 
 ### Krok 1: Inicjalizacja populacji (`ga/initialization.py`)
-Funkcja `initialization_nn` tworzy populację o zadanym rozmiarze (`population_size`). Dla każdego osobnika funkcja `create_random_individual` buduje kolejne warstwy bloków `NeuronBlock` zgodnie z `layer_sizes`, losując początkowe wagi i biasy z rozkładu jednostajnego $\mathcal{U}(\text{low}, \text{high})$ (domyślnie `[-1.0, 1.0]`).
+Dostępne są dwie metody inicjalizacji populacji o zadanym rozmiarze (`population_size`):
+* **Inicjalizacja z wsteczną propagacją błędu (`initialization_nn_backprop`, domyślna w `main.py`)**: dla każdego osobnika funkcja `create_backprop_individual` inicjalizuje wagi metodą Kaiming i wykonuje kilka wstępnych epok treningu gradientowego (domyślnie `epochs=3`, `optimizer="adam"`, `lr=0.01`, `batch_size=64`, `CrossEntropyLoss` + ReLU) wyłącznie na zbiorze treningowym `(X_train, y_train)` z niezależnymi ziarnami losowości i tasowaniem mini-batchy. Łączna liczba epok (`population_size * epochs`) jest zapisywana w `Population.backprop_epochs` na potrzeby rozliczenia budżetu operacyjnego.
+* **Inicjalizacja losowa (`initialization_nn`)**: dla każdego osobnika funkcja `create_random_individual` buduje kolejne warstwy bloków `NeuronBlock` zgodnie z `layer_sizes`, losując początkowe wagi i biasy z rozkładu jednostajnego $\mathcal{U}(\text{low}, \text{high})$ (domyślnie `[-1.0, 1.0]`).
 
 ### Krok 2: Ocena przystosowania — Fitness (`fitness.py`)
 Dla każdego osobnika, który nie ma jeszcze wyliczonego przystosowania (`individual.fitness is None`), wykonywana jest ocena `calculate_nn_fitness`:
@@ -64,6 +66,49 @@ Operator `crossover_nn` (wykonywany z prawdopodobieństwem `crossover_rate = 0.7
 2. **Warstwa wyjściowa**:
    * Klasy `0–9` mają stałe znaczenie, więc neurony wyjściowe nie są permutowane — jedynie ich `input_weights` u drugiego rodzica są dopasowywane ostatnią permutacją $\pi_{L-1}$, a następnie mieszane 1-do-1 przez BLX-$\alpha$.
 
+#### Spójne krzyżowanie podsieci z maską (`crossover_nn_subnetwork`, domyślne w `main.py`)
+
+Operator zaprojektowany do ewolucji **samym krzyżowaniem** (bez mutacji, `mutation_function=None`) na populacji po wstępnych epokach backpropagation:
+
+1. **Optymalne wyrównanie neuronów (`_align_parent_optimal`)**: dopasowuje neurony ukryte `parent2` do `parent1` warstwa po warstwie metodą węgierską (`scipy.optimize.linear_sum_assignment`), minimalizując łączną kwadratową odległość euklidesową bez uśredniania wag i propagując permutację na wejścia kolejnej warstwy.
+2. **Wyznaczenie podsieci (`build_subnetwork_masks`)**: losuje ukryty neuron startowy i wywołuje `build_subnetwork_masks` po jednym razie na `parent1` oraz wyrównanym `parent2` (łącznie 2 wywołania na krzyżowanie).
+3. **Spójna rekombinacja BLX-$\alpha$ na unii masek podsieci**: dla każdej warstwy tworzy maskę `sub1.masks[l] | sub2.masks[l]` i losuje **jeden wspólny** współczynnik $\beta_l \sim \mathcal{U}(-\alpha, 1+\alpha)$ (domyślnie `alpha=0.3`), którym miesza wyłącznie aktywne w masce wagi oraz biasy docelowych neuronów podsieci. Wagi poza maską pozostają nienaruszone w bazowej sieci każdego potomka.
+
+Dla sieci bez warstw ukrytych (`hidden_layers=()`) operator wykonuje spójne mieszanie BLX-$\alpha$ na warstwie wyjściowej.
+
+#### Budżet operacyjny i tryb bez mutacji (`ga/ga.py`)
+
+`GeneticAlgorithm` obsługuje `mutation_function=None` (samo krzyżowanie) oraz udostępnia obiekt `ga.budget` (`OperationalBudget`), który zlicza dokładnie:
+* `init_backprop_epochs` — łączną liczbę epok wstecznej propagacji w inicjalizacji (`population_size * epochs`),
+* `fitness_evaluations` — liczbę pełnych ocen `fitness` (przejść forward po `X_train`),
+* `crossover_calls` i `mutation_calls`,
+* `equivalent_forward_passes` (`fitness_evaluations + 3 * init_backprop_epochs`) ułatwiające uczciwe porównywanie budżetu operacyjnego między metodami.
+
+Metoda `ga.run(generations, max_fitness_evaluations=...)` pozwala dodatkowo narzucić twardy limit liczby ocen przystosowania.
+
+#### Krzyżowanie cykliczne podsieci (`crossover_nn_subnetwork_cycle`)
+
+Alternatywny operator w `ga/crossover.py` realizuje uogólniony Cycle Crossover (CX) na domkniętych podsieciach bez uśredniania wag:
+
+1. Wyrównuje `parent2` do `parent1` warstwa po warstwie (tym samym dopasowaniem neuronów co `crossover_nn`), zachowując oryginalne wartości wag i biasów `parent2`.
+2. Losuje ukryty neuron startowy i rozszerza zbiór współzależnych neuronów ukrytych przez BFS z użyciem `build_subnetwork_masks` na obu rodzicach, pomijając warstwę wejściową i wyjściową. Rozmiar cyklu jest ograniczony do `max(1, int(liczba_neuronów_ukrytych * max_cycle_ratio))`.
+3. Zamienia wyznaczone bloki `NeuronBlock` między kopiami rodziców; dla neuronów z ostatniej warstwy ukrytej zamienia również ich wagi wychodzące w warstwie wyjściowej.
+
+Przy `random.random() > crossover_rate` lub braku warstw ukrytych zwraca kopie rodziców. Przykład podłączenia:
+
+```python
+from functools import partial
+from ga.crossover import crossover_nn_subnetwork_cycle
+
+subnetwork_crossover = partial(
+    crossover_nn_subnetwork_cycle,
+    max_connections=32,
+    crossover_rate=0.7,
+    max_search_nodes=10_000,
+    max_cycle_ratio=0.6,
+)
+```
+
 ### Krok 5: Strukturalna mutacja wielotrybowa (`ga/mutation.py`)
 Operator `mutate_nn` przechodzi po wszystkich warstwach osobnika i mutuje każdy blok neuronu z prawdopodobieństwem `mutation_rate`. Gdy blok zostaje wybrany do mutacji, funkcja `_mutate_block` losuje jeden z trzech trybów działania:
 1. **Synaptyczny szum Gaussa (70% szans)** — zaburza wybrane pojedyncze wagi i bias w bloku (z prawdopodobieństwem `gene_mutation_rate`) rozkładem normalnym $\mathcal{N}(0, \sigma)$.
@@ -72,9 +117,13 @@ Operator `mutate_nn` przechodzi po wszystkich warstwach osobnika i mutuje każdy
 
 ---
 
+### Pełna mutacja gradientowa (`mutate_nn_full_gradient` w `ga/gradient_mutation.py`)
+
+Wykonuje jeden pełny krok gradientowy (`CrossEntropyLoss` + ReLU na `X_train`/`y_train`) po **wszystkich wagach i biasach całego osobnika** (`w -= lr * grad`, `b -= lr * grad`). Działa dla dowolnej architektury (również bez warstw ukrytych `64 → 10`) i z prawdopodobieństwem `mutation_rate` (domyślnie w `ga/config.py`: `mutation_rate=0.2`, `lr=0.05`). Po przekazaniu `budget=ga.budget` zlicza każdy wykonany krok w `OperationalBudget.mutation_backprop_steps`.
+
 ### Mutacja gradientowa podsieci (`ga/gradient_mutation.py`)
 
-Konfiguracja ustawia `mutation_rate=0.2`, `max_connections=32`, `lr=0.01` i `max_search_nodes=10_000`;
+Konfiguracja ustawia `mutation_rate=0.2`, `max_connections=128`, `lr=0.05` i `max_search_nodes=200`;
 `main.py` przekazuje dane treningowe przez `partial(..., dataset=data)`.
 Operator działa następująco:
 
@@ -92,12 +141,14 @@ kopię wraz z dotychczasowym fitness. Bez konfiguracji funkcja ma `mutation_rate
    Górne ograniczenie dodaje do bieżącej oceny największe pozostałe oceny krawędzi
    mieszczące się w budżecie, z pominięciem ograniczeń spójności. Odrzucane są też
    gałęzie, których nie można już połączyć lub uzyskać w nich ścieżki wejście–wyjście.
-4. Forward pass używa `W_l * M_l`, oryginalnych biasów i ReLU. PyTorch oblicza
-   `CrossEntropyLoss` na logitach wszystkich klas, a następnie `loss.backward()`.
-   Używane są wyłącznie `X_train` i `y_train` z wyniku `DataLoader.load()`.
-5. Jeden krok `w -= lr * grad` zmienia tylko aktywne w masce wagi wejściowe
-   i wyjściowe ziarna. Wszystkie biasy i pozostałe wagi są zachowane dokładnie.
-   Zmiana wag unieważnia cache `fitness`; przy zerowym gradiencie fitness pozostaje aktualny.
+4. Forward pass i propagacja wsteczna działają na pełnej sieci (`W_l`,
+   oryginalnych biasach i ReLU). PyTorch oblicza `CrossEntropyLoss` na logitach
+   wszystkich klas, a następnie `loss.backward()`. Używane są wyłącznie
+   `X_train` i `y_train` z wyniku `DataLoader.load()`.
+5. Jeden krok `w -= lr * grad` zmienia wszystkie aktywne w masce wagi całej
+   wyznaczonej podsieci. Wszystkie biasy i pozostałe (niemaskowane) wagi są
+   zachowane dokładnie. Zmiana wag unieważnia cache `fitness`; przy zerowym
+   gradiencie fitness pozostaje aktualny.
 
 Maski mają układ `(liczba wejść, liczba wyjść)` zgodny z `fitness.py`.
 `seed_neuron=(layer_index, neuron_index)` w funkcji budującej maskę indeksuje
@@ -146,12 +197,12 @@ AION/
 ├── ga/
 │   ├── __init__.py          # Eksport głównych klas i operatorów pakietu GA
 │   ├── config.py            # Domyślna konfiguracja hiperparametrów operatorów (partial)
-│   ├── ga.py                # Klasa GeneticAlgorithm (główna pętla ewolucyjna: step, run)
-│   ├── initialization.py    # Budowanie losowych osobników o dowolnej liczbie warstw
+│   ├── ga.py                # Klasa GeneticAlgorithm (pętla ewolucyjna, tryb bez mutacji) i OperationalBudget
+│   ├── initialization.py    # Inicjalizacja losowa (initialization_nn) oraz przez backprop (initialization_nn_backprop)
 │   ├── selection.py         # Selekcja turniejowa (selection_nn) oraz elitaryzm (elitism_function)
-│   ├── crossover.py         # Wielowarstwowe krzyżowanie blokowe z propagacją permutacji (crossover_nn)
+│   ├── crossover.py         # Krzyżowanie blokowe (crossover_nn), spójne podsieciowe (crossover_nn_subnetwork) i cykliczne (crossover_nn_subnetwork_cycle)
 │   ├── mutation.py          # Strukturalna mutacja wielotrybowa (mutate_nn)
-│   ├── gradient_mutation.py # Selektywna mutacja gradientowa (mutate_nn_gradient)
+│   ├── gradient_mutation.py # Mutacje gradientowe: podsieci (mutate_nn_gradient) i pełnej sieci (mutate_nn_full_gradient)
 │   └── subnetwork.py        # Maski spójnej podsieci: Branch and Bound
 ├── loader/
 │   ├── __init__.py

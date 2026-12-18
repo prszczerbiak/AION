@@ -41,14 +41,17 @@ class NeuronBlock:
 class Population:
     individuals: list[Individual]
     generation: int
+    backprop_epochs: int
 
     def __init__(
         self,
         individuals: list[Individual] | None = None,
         generation: int = 0,
+        backprop_epochs: int = 0,
     ):
         self.individuals = individuals if individuals is not None else []
         self.generation = generation
+        self.backprop_epochs = backprop_epochs
 
     def __len__(self) -> int:
         return len(self.individuals)
@@ -75,6 +78,7 @@ class Population:
         return Population(
             individuals=[ind.copy() for ind in self.individuals],
             generation=self.generation,
+            backprop_epochs=self.backprop_epochs,
         )
 
     def __repr__(self) -> str:

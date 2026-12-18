@@ -61,14 +61,19 @@ def _connected_and_has_path(
 
 
 def _can_complete(
-    selected: list[_Edge],
-    remaining: list[_Edge],
+    selected: tuple[int, ...],
+    index: int,
+    edges: list[_Edge],
+    edge_u: list[int],
+    edge_v: list[int],
     required: set[int],
     budget: int,
     sizes: list[int],
+    total_nodes: int,
+    suffix_safe_index: int,
 ) -> bool:
     """Prunes disconnected terminals and insufficient budgets to join components."""
-    parent = list(range(sum(sizes)))
+    parent = list(range(total_nodes))
 
     def find(node: int) -> int:
         while parent[node] != node:
@@ -77,23 +82,37 @@ def _can_complete(
         return node
 
     terminals = set(required)
-    for edge in selected:
-        parent[find(edge.u)] = find(edge.v)
-        terminals.update((edge.u, edge.v))
+    for idx in selected:
+        u = edge_u[idx]
+        v = edge_v[idx]
+        parent[find(u)] = find(v)
+        terminals.add(u)
+        terminals.add(v)
     if len({find(node) for node in terminals}) - 1 > budget:
         return False
 
-    for edge in remaining:
-        parent[find(edge.u)] = find(edge.v)
+    if index <= suffix_safe_index:
+        return True
+
+    for idx in range(index, len(edges)):
+        parent[find(edge_u[idx])] = find(edge_v[idx])
     if len({find(node) for node in terminals}) != 1:
         return False
 
     reachable = set(range(sizes[0]))
-    available = selected + remaining
     for layer in range(len(sizes) - 1):
-        reachable = {edge.v for edge in available if edge.layer == layer and edge.u in reachable}
-        if not reachable:
+        next_reachable: set[int] = set()
+        for idx in selected:
+            edge = edges[idx]
+            if edge.layer == layer and edge.u in reachable:
+                next_reachable.add(edge.v)
+        for idx in range(index, len(edges)):
+            edge = edges[idx]
+            if edge.layer == layer and edge.u in reachable:
+                next_reachable.add(edge.v)
+        if not next_reachable:
             return False
+        reachable = next_reachable
     return True
 
 
@@ -175,28 +194,94 @@ def build_subnetwork_masks(
                 break
     best_score = math.fsum(edges[i].strength for i in best)
 
+    # Precompute suffix safety threshold: for index <= suffix_safe_index,
+    # edges[index:] alone connects all nodes and contains an input-to-output path.
+    total_nodes = sum(sizes)
+    edge_u = [edge.u for edge in edges]
+    edge_v = [edge.v for edge in edges]
+    edge_strength = [edge.strength for edge in edges]
+    prefix_strength = [0.0]
+    for s in edge_strength:
+        prefix_strength.append(prefix_strength[-1] + s)
+
+    uf_parent = list(range(total_nodes))
+
+    def uf_find(node: int) -> int:
+        while uf_parent[node] != node:
+            uf_parent[node] = uf_parent[uf_parent[node]]
+            node = uf_parent[node]
+        return node
+
+    components = total_nodes
+    suffix_connected_idx = -1
+    for i in range(len(edges) - 1, -1, -1):
+        ru = uf_find(edge_u[i])
+        rv = uf_find(edge_v[i])
+        if ru != rv:
+            uf_parent[ru] = rv
+            components -= 1
+            if components == 1:
+                suffix_connected_idx = i
+                break
+
+    by_layer: list[list[int]] = [[] for _ in range(len(sizes) - 1)]
+    for i, edge in enumerate(edges):
+        by_layer[edge.layer].append(i)
+    best_reach = [-1] * total_nodes
+    for u in range(sizes[0]):
+        best_reach[u] = len(edges)
+    for layer_indices in by_layer:
+        for i in layer_indices:
+            ru = best_reach[edge_u[i]]
+            if ru >= 0:
+                cand = i if i < ru else ru
+                v = edge_v[i]
+                if cand > best_reach[v]:
+                    best_reach[v] = cand
+    suffix_path_idx = max(best_reach[offsets[-1] : offsets[-1] + sizes[-1]])
+    suffix_safe_index = min(suffix_connected_idx, suffix_path_idx)
+
     # Ignore connectivity for the optimistic bound: take the strongest remaining
     # edges up to the remaining budget. This is a relaxation of every completion.
     stack: list[tuple[int, tuple[int, ...], float]] = [(0, (), 0.0)]
     explored = 0
+    num_edges = len(edges)
     while stack and (max_search_nodes is None or explored < max_search_nodes):
         index, selected, score = stack.pop()
         explored += 1
         slots = budget - len(selected)
-        upper = math.fsum([score, *(edge.strength for edge in edges[index:index + slots])])
+        end = index + slots
+        if end > num_edges:
+            end = num_edges
+        upper_approx = score + (prefix_strength[end] - prefix_strength[index])
         # Numerical tolerance only; scores are in [0, budget].
-        if upper <= best_score + 1e-12:
+        if upper_approx <= best_score - 1e-9:
             continue
-        selected_edges = [edges[i] for i in selected]
-        if slots == 0 or index == len(edges):
+        if upper_approx <= best_score + 1e-9:
+            upper = math.fsum([score, *edge_strength[index:end]])
+            if upper <= best_score + 1e-12:
+                continue
+        if slots == 0 or index == num_edges:
+            selected_edges = [edges[i] for i in selected]
             if _connected_and_has_path(selected_edges, required, sizes, offsets):
                 best, best_score = list(selected), score
             continue
-        if not _can_complete(selected_edges, edges[index:], required, slots, sizes):
+        if not _can_complete(
+            selected,
+            index,
+            edges,
+            edge_u,
+            edge_v,
+            required,
+            slots,
+            sizes,
+            total_nodes,
+            suffix_safe_index,
+        ):
             continue
         # LIFO: explore inclusion first; the exclusion branch remains on the stack.
         stack.append((index + 1, selected, score))
-        stack.append((index + 1, (*selected, index), score + edges[index].strength))
+        stack.append((index + 1, (*selected, index), score + edge_strength[index]))
 
     masks = [np.zeros_like(W, dtype=bool) for W, _ in weights]
     for i in best:
